@@ -19,6 +19,7 @@ TODO:
 
 pragma(lib, "X11");
 
+import core.stdc.math : fmodf;
 import std.stdio;
 import X11.Xlib;
 import X11.Xutil;
@@ -85,6 +86,30 @@ XImage* get_backbuffer(Display* display, Window window, uint width, uint height)
         width, height, 32, 0);
     assert(g_backbuffer);
     return g_backbuffer;
+}
+
+void sleep_ns(ulong ns){
+    import core.sys.linux.time;
+
+    if(ns > 0){
+        timespec ts;
+        ts.tv_sec  = ns / 1000000000;
+        ts.tv_nsec = ns % 1000000000;
+        // NOTE: nanosleep can fail when a signal is raised. If this happens it returns -1.
+        // In that case we try the function again.
+        while(nanosleep(&ts, null) == -1){
+
+        }
+    }
+}
+
+ulong get_timestamp_ns(){
+    import core.sys.linux.time;
+
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    ulong result = ts.tv_sec * 1000000000 + ts.tv_nsec;
+    return result;
 }
 
 void blit_to_backbuffer(XImage* backbuffer, uint* pixels, int width, int height, int offset_x, int offset_y){
@@ -167,6 +192,7 @@ void draw_rect_outline(Bounds bounds, uint color, int border, Canvas canvas){
             auto dx = abs(center_x - cast(float)x);
             auto dy = abs(center_y - cast(float)y);
 
+            // TODO: This is MUCH less efficient than drawing four rectangles.
             if(dx >= half_w - border || dy >= half_h - border)
                 canvas.pixels[x + y * canvas.width] = color;
         }
@@ -203,10 +229,11 @@ void main(){
     uint window_x = 0;
     uint window_y = work_area.x + work_area.h - window_h;
 
-    auto window = XCreateSimpleWindow(display, root_window, window_x, window_y, window_w, window_h, 0, 0, 0);
-    if(!window){
+    auto overlay_window = XCreateSimpleWindow(display, root_window, window_x, window_y, window_w, window_h, 0, 0, 0);
+    if(!overlay_window){
         assert(0);
     }
+    scope(exit) XDestroyWindow(display, overlay_window);
 
     ulong attributes_mask = CWEventMask|CWBackPixel|CWBitGravity|CWBackPixmap|CWOverrideRedirect;
     XSetWindowAttributes attributes;
@@ -215,16 +242,14 @@ void main(){
     attributes.background_pixmap = None; // TODO: Background pixmap? Does this mean we can make a framebuffer here?
     attributes.bit_gravity = StaticGravity;
     attributes.override_redirect = True;
-    XChangeWindowAttributes(display, window, attributes_mask, &attributes);
+    XChangeWindowAttributes(display, overlay_window, attributes_mask, &attributes);
 
     GC gc = DefaultGC(display, DefaultScreen(display));
 
-    XMapWindow(display, window);
     XFlush(display);
 
     int cursor_x = 0;
     int cursor_y = 0;
-
 
     int button_margins = 8;
     auto close_bounds = Bounds(
@@ -234,9 +259,21 @@ void main(){
         32
     );
 
+    bool config_mode = false;
+    float time_sec = 0;
+    //float work_time_sec  = 3.0f * 60.0f;
+    //float break_time_sec =  5.0f * 60.0f;
+    float work_time_sec  = 3.0f;
+    float break_time_sec =  2.0f;
+
+    auto timestamp_ns = get_timestamp_ns();
+    auto prev_timestamp_ns = timestamp_ns;
+    bool overlay_visible = true;
+
     bool running = true;
     while(running){
         XEvent evt = void;
+        // TODO: Should we wait on events when the configuration window is open (once we add that)?
         while(XEventsQueued(display, QueuedAlready)){
             XNextEvent(display, &evt);
             switch(evt.type){
@@ -256,18 +293,40 @@ void main(){
             }
         }
 
-        auto backbuffer = get_backbuffer(display, window, window_w, window_h);
-        auto canvas = canvas_from_ximage(backbuffer);
+        timestamp_ns = get_timestamp_ns();
+        float elapsed_sec = cast(float)(timestamp_ns - prev_timestamp_ns) / 1000000000.0f;
+        prev_timestamp_ns = timestamp_ns;
 
-        uint font_color = 0xffffffff;
+        time_sec += elapsed_sec;
 
-        canvas.pixels[] = 0xff0066ff;
-        draw_rect_outline(close_bounds, font_color, 1, canvas);
+        float t = fmodf(time_sec, work_time_sec + break_time_sec);
+        if(t > work_time_sec){
+            if(!overlay_visible){
+                XMapWindow(display, overlay_window);
+                overlay_visible = true;
+            }
+        }
+        else{
+            if(overlay_visible){
+                XUnmapWindow(display, overlay_window);
+                overlay_visible = false;
+            }
+        }
 
-        flip_backbuffer(display, window, gc);
+        if(overlay_visible){
+            auto backbuffer = get_backbuffer(display, overlay_window, window_w, window_h);
+            auto canvas = canvas_from_ximage(backbuffer);
+
+            uint font_color = 0xffffffff;
+
+            canvas.pixels[] = 0xff0066ff;
+            draw_rect_outline(close_bounds, font_color, 1, canvas);
+
+            flip_backbuffer(display, overlay_window, gc);
+
+            if(running)
+                sleep_ns(cast(ulong)(0.25f*1000000000.0f));
+        }
         XFlush(display);
     }
-
-    XUnmapWindow(display, window);
-    XDestroyWindow(display, window);
 }
