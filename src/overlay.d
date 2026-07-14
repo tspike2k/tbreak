@@ -45,6 +45,11 @@ T max(T)(T a, T b){
     return result;
 }
 
+T abs(T)(T a){
+    T result = a < 0 ? -a : a;
+    return result;
+}
+
 struct Canvas{
     uint[] pixels;
     uint   width;
@@ -152,9 +157,18 @@ void draw_rect_outline(Bounds bounds, uint color, int border, Canvas canvas){
     int max_x = min(canvas.width, bounds.x + bounds.w);
     int max_y = min(canvas.height, bounds.y + bounds.h);
 
-    for(auto y = bounds.y; y < max_y; y++){
-        for(auto x = bounds.x; x < max_x; x++){
-            canvas.pixels[x + y * canvas.width] = color;
+    float center_x = (cast(float)bounds.x + bounds.w * 0.5f);
+    float center_y = (cast(float)bounds.y + bounds.h * 0.5f);
+    int half_w = bounds.w / 2;
+    int half_h = bounds.h / 2;
+
+    for(auto y = bounds.y; y <= max_y; y++){
+        for(auto x = bounds.x; x <= max_x; x++){
+            auto dx = abs(center_x - cast(float)x);
+            auto dy = abs(center_y - cast(float)y);
+
+            if(dx >= half_w - border || dy >= half_h - border)
+                canvas.pixels[x + y * canvas.width] = color;
         }
     }
 }
@@ -214,10 +228,10 @@ void main(){
 
     int button_margins = 8;
     auto close_bounds = Bounds(
-        window_w - button_margins - 24,
+        window_w - button_margins - 32,
         button_margins,
-        24,
-        24
+        32,
+        32
     );
 
     bool running = true;
@@ -248,7 +262,7 @@ void main(){
         uint font_color = 0xffffffff;
 
         canvas.pixels[] = 0xff0066ff;
-        draw_rect_outline(close_bounds, font_color, 2, canvas);
+        draw_rect_outline(close_bounds, font_color, 1, canvas);
 
         flip_backbuffer(display, window, gc);
         XFlush(display);
