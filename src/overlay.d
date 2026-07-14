@@ -11,16 +11,19 @@ License:   Boost Software License 1.0 (https://www.boost.org/LICENSE_1_0.txt)
 TODO:
 - Rendering text
 - Text input fields
-- System tray icon for opening configuration window. This window will let you configure the frequency and length of the break time.
+- System tray icon for opening configuration window. This window will let you configure the
+  frequency and length of the break time.
 - Countdown timer during breaks
+- Simplify backbuffer blitting.
 +/
 
 pragma(lib, "X11");
 
+import std.stdio;
 import X11.Xlib;
 import X11.Xutil;
 
-enum Atom XA_CARDINAL = 6; // NOTE: dmd can't seem to get these type when you import X11.Xatom.
+enum Atom XA_CARDINAL = 6; // NOTE: dmd can't seem to get this type when you import X11.Xatom.
 
 import core.stdc.stdlib : malloc;
 import core.stdc.string : memcpy, memset;
@@ -30,6 +33,30 @@ __gshared Atom    g_atom_NET_WORKAREA;
 
 struct Bounds{
     int x, y, w, h;
+}
+
+T min(T)(T a, T b){
+    T result = a < b ? a : b;
+    return result;
+}
+
+T max(T)(T a, T b){
+    T result = a > b ? a : b;
+    return result;
+}
+
+struct Canvas{
+    uint[] pixels;
+    uint   width;
+    uint   height;
+}
+
+Canvas canvas_from_ximage(XImage* source){
+    auto canvas_w = source.width;
+    auto canvas_h = source.height;
+    auto pixels = (cast(uint*)source.data)[0 .. canvas_w*canvas_h];
+    Canvas result = Canvas(pixels, canvas_w, canvas_h);
+    return result;
 }
 
 XImage* get_backbuffer(Display* display, Window window, uint width, uint height){
@@ -68,17 +95,21 @@ void blit_to_backbuffer(XImage* backbuffer, uint* pixels, int width, int height,
     memcpy(dest, pixels, width*height*uint.sizeof);
 }
 
-void flip_backbuffer(XImage *backbuffer, Display* display, Window window, GC gc){
+void flip_backbuffer(Display* display, Window window, GC gc){
     // NOTE: Backbuffer probably needs to be the same size as the window.
     // TODO: Assert this is true!
     XPutImage(
-        display, window, gc, backbuffer,
-        0, 0, 0, 0, backbuffer.width, backbuffer.height
+        display, window, gc, g_backbuffer,
+        0, 0, 0, 0, g_backbuffer.width, g_backbuffer.height
     );
 }
 
 bool get_screen_work_area(Display* display, Window root_window, Bounds* bounds){
     if(g_atom_NET_WORKAREA != None){
+        // The following is partially adapted from Google's AI response. Here's the only source
+        // I can find that relates to this (the sources cited by the AI were not all that
+        // related, as usual).
+        // https://specifications.freedesktop.org/wm/latest/ar01s03.html
         int format = void;
         ubyte* data = void;
         ulong bytes_remaining, count, type = void;
@@ -89,7 +120,8 @@ bool get_screen_work_area(Display* display, Window root_window, Bounds* bounds){
 
         scope(exit) if(data) XFree(data);
 
-        if(found_property && data && type == XA_CARDINAL && format == long.sizeof*4 && count == 4){
+        if(found_property && data && type == XA_CARDINAL
+        && format == long.sizeof*4 && count == 4){
             long* props = cast(long*)data;
             bounds.x = cast(int)props[0];
             bounds.y = cast(int)props[1];
@@ -99,7 +131,6 @@ bool get_screen_work_area(Display* display, Window root_window, Bounds* bounds){
             return true;
         }
 
-        import std.stdio;
         writeln("Failed to get work area.");
     }
 
@@ -117,11 +148,30 @@ bool get_screen_work_area(Display* display, Window root_window, Bounds* bounds){
     return false;
 }
 
+void draw_rect_outline(Bounds bounds, uint color, int border, Canvas canvas){
+    int max_x = min(canvas.width, bounds.x + bounds.w);
+    int max_y = min(canvas.height, bounds.y + bounds.h);
+
+    for(auto y = bounds.y; y < max_y; y++){
+        for(auto x = bounds.x; x < max_x; x++){
+            canvas.pixels[x + y * canvas.width] = color;
+        }
+    }
+}
+
+bool is_point_inside_bounds(Bounds bounds, int x, int y){
+    bool result = x >= bounds.x && x <= bounds.x + bounds.w
+               && y >= bounds.y && y <= bounds.y + bounds.h;
+    return result;
+}
+
 void main(){
     auto display = XOpenDisplay(null);
     if(!display){
-        assert(0);
+        writeln("Fatal: Failed to open display.");
+        return;
     }
+    scope(exit) XCloseDisplay(display);
 
     // Get Atoms
     g_atom_NET_WORKAREA = XInternAtom(display, "_NET_WORKAREA", False);
@@ -130,18 +180,14 @@ void main(){
     auto root_window = RootWindow(display, screen);
     Bounds work_area = void;
     if(!get_screen_work_area(display, root_window, &work_area)){
-        assert(0);
+        writeln("Fatal: Failed to get root window dimensions.");
+        return;
     }
 
     uint window_w = work_area.w;
     uint window_h = work_area.h / 4;
     uint window_x = 0;
     uint window_y = work_area.x + work_area.h - window_h;
-
-    uint* pixels = cast(uint*)malloc(window_w*window_h*uint.sizeof);
-    foreach(ref pixel; pixels[0 .. window_w*window_h]){
-        pixel = 0xff0066ff;
-    }
 
     auto window = XCreateSimpleWindow(display, root_window, window_x, window_y, window_w, window_h, 0, 0, 0);
     if(!window){
@@ -151,8 +197,7 @@ void main(){
     ulong attributes_mask = CWEventMask|CWBackPixel|CWBitGravity|CWBackPixmap|CWOverrideRedirect;
     XSetWindowAttributes attributes;
     attributes.event_mask = FocusChangeMask| ExposureMask | StructureNotifyMask
-        | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask
-        | PointerMotionMask;
+        | KeyPressMask | KeyReleaseMask | ButtonPressMask | PointerMotionMask;
     attributes.background_pixmap = None; // TODO: Background pixmap? Does this mean we can make a framebuffer here?
     attributes.bit_gravity = StaticGravity;
     attributes.override_redirect = True;
@@ -163,11 +208,17 @@ void main(){
     XMapWindow(display, window);
     XFlush(display);
 
-    auto backbuffer = get_backbuffer(display, window, window_w, window_h);
-    blit_to_backbuffer(backbuffer, pixels, window_w, window_h, 0, 0);
-    flip_backbuffer(backbuffer, display, window, gc);
+    int cursor_x = 0;
+    int cursor_y = 0;
 
 
+    int button_margins = 8;
+    auto close_bounds = Bounds(
+        window_w - button_margins - 24,
+        button_margins,
+        24,
+        24
+    );
 
     bool running = true;
     while(running){
@@ -178,16 +229,31 @@ void main(){
                 default: break;
 
                 case ButtonPress:{
+                    if(is_point_inside_bounds(close_bounds, cursor_x, cursor_y)){
+                        running = false;
+                    }
 
+                } break;
 
-                    running = false;
+                case MotionNotify:{
+                    cursor_x = evt.xmotion.x;
+                    cursor_y = evt.xmotion.y;
                 } break;
             }
         }
+
+        auto backbuffer = get_backbuffer(display, window, window_w, window_h);
+        auto canvas = canvas_from_ximage(backbuffer);
+
+        uint font_color = 0xffffffff;
+
+        canvas.pixels[] = 0xff0066ff;
+        draw_rect_outline(close_bounds, font_color, 2, canvas);
+
+        flip_backbuffer(display, window, gc);
         XFlush(display);
     }
 
     XUnmapWindow(display, window);
     XDestroyWindow(display, window);
-    XCloseDisplay(display);
 }
