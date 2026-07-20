@@ -19,22 +19,87 @@ TODO:
 
 pragma(lib, "X11");
 
-import core.stdc.math : fmodf;
-import std.stdio;
 import X11.Xlib;
 import X11.Xutil;
 
-enum Atom XA_CARDINAL = 6; // NOTE: dmd can't seem to get this type when you import X11.Xatom.
-
 import core.stdc.stdlib : malloc;
-import core.stdc.string : memcpy, memset;
+import core.stdc.string : memcpy, memset, strlen;
+import core.stdc.math : fmodf, floorf;
+import std.stdio;
+
+enum Atom XA_CARDINAL = 6; // NOTE: dmd can't seem to get this type when you import X11.Xatom.
 
 __gshared XImage* g_backbuffer;
 __gshared Atom    g_atom_NET_WORKAREA;
 
+alias String = const(char)[];
+
 struct Bounds{
     int x, y, w, h;
 }
+
+struct Canvas{
+    uint[] pixels;
+    uint   width;
+    uint   height;
+}
+
+struct Vec2{
+    float x, y;
+}
+
+struct Vec4{
+    float r, g, b, a;
+}
+
+struct Font_Kerning_Pair{
+    uint a;
+    uint b;
+};
+
+struct Font_Glyph{
+    uint width;
+    uint height;
+    uint advance;
+    Vec2 offset;
+    Vec2 uv_min;
+    Vec2 uv_max;
+}
+
+struct Font_Header{
+    uint magic;
+    uint file_version;
+}
+
+struct Font_Info{
+    uint height;
+    uint stroke;
+    uint fill_color;
+    uint stroke_color;
+    uint[4] reserved;
+}
+
+struct Font{
+    Font_Header header;
+    uint         font_info_offset;
+    uint         line_gap;
+    uint         cap_height;
+    uint         char_height; // NOTE: Maximum character height
+    uint         glyphs_count;
+    uint 		 glyphs_codepoint_offset;
+    uint 		 glyphs_offset;
+    uint         kerning_pairs_count;
+    uint 		 kerning_pairs_offset;
+    uint         kerning_advance_offset;
+    uint 		 img_width;
+    uint 		 img_height;
+    uint		 img_pixels_offset;
+    uint		 expected_size; // Expected size of the file. If we load the file and it's less than this, there was some sort of error.
+    uint[8]      reserved;
+    uint[8]      user_data;
+}
+
+immutable void[] font_big_memory = import("font_big.fnt");
 
 T min(T)(T a, T b){
     T result = a < b ? a : b;
@@ -46,15 +111,68 @@ T max(T)(T a, T b){
     return result;
 }
 
+void clamp(T)(T *a, T min, T max){
+    *a = *a < min ? min : (*a > max ? max : *a);
+}
+
 T abs(T)(T a){
     T result = a < 0 ? -a : a;
     return result;
 }
 
-struct Canvas{
-    uint[] pixels;
-    uint   width;
-    uint   height;
+float font_get_kerning_advance(Font* font, uint prev_codepoint, uint codepoint){
+    ubyte* base = cast(ubyte *)font;
+    Font_Kerning_Pair *kerning_pairs = cast(Font_Kerning_Pair *)&base[font.kerning_pairs_offset];
+    float *kerning_advance = cast(float *)&base[font.kerning_advance_offset];
+
+    float result = 0.0f;
+    foreach(i; 0..font.kerning_pairs_count){
+        Font_Kerning_Pair *entry = &kerning_pairs[i];
+        if(entry.a == prev_codepoint && entry.b == codepoint){
+            result = kerning_advance[i];
+            break;
+        }
+    }
+
+    return result;
+}
+
+Font_Glyph* font_get_glyph(Font* font, uint codepoint){
+    // IMPORTANT! Code that calls this function should test to ensure the font contains glyphs.
+    assert(font.glyphs_count > 0);
+
+    ubyte *base           = cast(ubyte *)font;
+    uint *codepoints    = cast(uint *)&base[font.glyphs_codepoint_offset];
+    Font_Glyph *glyphs = cast(Font_Glyph *)&base[font.glyphs_offset];
+
+    // The first glyph is always the Null Glyph.
+    Font_Glyph *result = &glyphs[0];
+    foreach(i; 0..font.glyphs_count){
+        if(codepoints[i] == codepoint){
+            result = &glyphs[i];
+            break;
+        }
+    }
+
+    return result;
+}
+
+float font_get_text_width(Font* font, const char *text, size_t text_len){
+    if(font.glyphs_count == 0) return 0;
+
+    uint prev_codepoint = 0;
+    float result = 0;
+    foreach(i; 0..text_len){
+        char c = text[i];
+        // TODO: Account for line endings?
+
+        Font_Glyph *glyph   = font_get_glyph(font, c);
+        float kerning = font_get_kerning_advance(font, prev_codepoint, c);
+        result += kerning;
+        result += cast(float)glyph.advance;
+        prev_codepoint = c;
+    }
+    return result;
 }
 
 Canvas canvas_from_ximage(XImage* source){
@@ -199,6 +317,126 @@ void draw_rect_outline(Bounds bounds, uint color, int border, Canvas canvas){
     }
 }
 
+uint blend_colors_premultiplied_alpha(uint source, uint dest){
+    // Blending code adapted from Handmade Hero.
+    // TODO: Cite which day of Handmade Hero it was from
+
+    // TODO: Gamma corrected colors? See here for more information:
+    // https://www.youtube.com/watch?v=fVyzTKCfchw&feature=youtu.be&t=3275
+    Vec4 s = Vec4(
+        cast(float)((source >> 16) & 0xff), cast(float)((source >>  8) & 0xff),
+        cast(float)((source >>  0) & 0xff), cast(float)((source >> 24) & 0xff)
+    );
+
+    Vec4 d = Vec4(
+        cast(float)((dest >> 16) & 0xff), cast(float)((dest >>  8) & 0xff),
+        cast(float)((dest >>  0) & 0xff), cast(float)((dest >> 24) & 0xff)
+    );
+
+    float rsa = (s.a / 255.0f);
+    float rda = (d.a / 255.0f);
+    float inv_rsa = (1.0f - rsa);
+    Vec4 out_c = Vec4(
+        inv_rsa*d.r + s.r,
+        inv_rsa*d.g + s.g,
+        inv_rsa*d.b + s.b,
+        (rsa + rda  - rsa * rda) * 255.0f
+    );
+    uint result = (cast(uint)out_c.a) << 24 | (cast(uint)out_c.r) << 16
+                | (cast(uint)out_c.g) <<  8 | (cast(uint)out_c.b) <<  0;
+
+    return result;
+}
+
+uint color_from_v4(Vec4 v){
+    uint cr = cast(uint)(v.r * 255.0f);
+    uint cg = cast(uint)(v.g * 255.0f);
+    uint cb = cast(uint)(v.b * 255.0f);
+    uint ca = cast(uint)(v.a * 255.0f);
+
+    uint result = (cr << 0) | (cg << 8) | (cb << 16) | (ca << 24);
+    return result;
+}
+
+Vec4 v4_from_color(uint c){
+    ubyte r = cast(ubyte)((c >>  0) & 0xff);
+    ubyte g = cast(ubyte)((c >>  8) & 0xff);
+    ubyte b = cast(ubyte)((c >> 16) & 0xff);
+    ubyte a = cast(ubyte)((c >> 24) & 0xff);
+
+    Vec4 result = Vec4(
+        (cast(float)r) / 255.0f,
+        (cast(float)g) / 255.0f,
+        (cast(float)b) / 255.0f,
+        (cast(float)a) / 255.0f
+    );
+    return result;
+}
+
+uint tint_color(uint ar, uint br){
+    Vec4 a = v4_from_color(ar);
+    Vec4 b = v4_from_color(br);
+
+    float alpha = a.a * b.a;
+    uint result = color_from_v4(Vec4(a.r * b.r, a.g * b.g, a.b * b.b, alpha));
+    return result;
+}
+
+void draw_glyph(Vec2 baseline, uint color, Font_Glyph *glyph, Canvas font_bitmap, Canvas dest){
+    int min_x = cast(int)(baseline.x + glyph.offset.x);
+    int max_x = min_x + glyph.width;
+    int min_y = cast(int)(baseline.y - glyph.height - glyph.offset.y);
+    int max_y = cast(int)(baseline.y - glyph.offset.y);
+
+    clamp(&min_x, 0, cast(int)dest.width);
+    clamp(&max_x, 0, cast(int)dest.width);
+    clamp(&min_y, 0, cast(int)dest.height);
+    clamp(&max_y, 0, cast(int)dest.height);
+
+    int uv_x = cast(int)(glyph.uv_min.x * font_bitmap.width);
+    int uv_y = cast(int)(glyph.uv_min.y * font_bitmap.height);
+
+    foreach(y; min_y .. max_y){
+        foreach(x; min_x .. max_x){
+            uint *dest_color = &dest.pixels[x + y * dest.width];
+            uint source_color = font_bitmap.pixels[x - min_x + uv_x + (y - min_y + uv_y) * font_bitmap.width];
+            uint tint = tint_color(color, source_color);
+            *dest_color = blend_colors_premultiplied_alpha(tint, *dest_color);
+        }
+    }
+}
+
+void draw_text(Vec2 baseline, uint color, Font *font, String text, Canvas dest){
+    if(font.glyphs_count == 0) return;
+
+    Vec2 pen = Vec2(floorf(baseline.x), floorf(baseline.y));
+    uint prev_codepoint = '\0';
+    foreach(i; 0..text.length){
+        char c = text[i];
+
+        // When to apply kerning based on sample code from here:
+        // https://freetype.org/freetype2/docs/tutorial/step2.html#:~:text=c.%20Kerning
+        Font_Glyph *glyph = font_get_glyph(font, c);
+        float kerning = font_get_kerning_advance(font, prev_codepoint, c);
+        pen.x += kerning;
+
+        ubyte *font_base = cast(ubyte*)font;
+        uint *pixels_raw = cast(uint*)&font_base[font.img_pixels_offset];
+        auto font_bitmap = Canvas(pixels_raw[0 .. font.img_width*font.img_height], font.img_width, font.img_height);
+        draw_glyph(pen, color, glyph, font_bitmap, dest);
+
+        pen.x += cast(float)glyph.advance;
+        prev_codepoint = c;
+    }
+}
+
+void print_font_info(Font *font){
+    ubyte *font_base = cast(ubyte*)font;
+    Font_Info *info = cast(Font_Info *)&font_base[font.font_info_offset];
+    const char *font_name = cast(char *)&font_base[font.font_info_offset + Font_Info.sizeof];
+    writeln(font_name[0 .. strlen(font_name)], "(", info.height, ")");
+}
+
 bool is_point_inside_bounds(Bounds bounds, int x, int y){
     bool result = x >= bounds.x && x <= bounds.x + bounds.w
                && y >= bounds.y && y <= bounds.y + bounds.h;
@@ -270,6 +508,9 @@ void main(){
     auto prev_timestamp_ns = timestamp_ns;
     bool overlay_visible = true;
 
+    Font* font_big = cast(Font*)font_big_memory;
+    print_font_info(font_big);
+
     bool running = true;
     while(running){
         XEvent evt = void;
@@ -283,7 +524,6 @@ void main(){
                     if(is_point_inside_bounds(close_bounds, cursor_x, cursor_y)){
                         running = false;
                     }
-
                 } break;
 
                 case MotionNotify:{
@@ -313,6 +553,7 @@ void main(){
             }
         }
 
+        // TODO: Only redraw when the text changes.
         if(overlay_visible){
             auto backbuffer = get_backbuffer(display, overlay_window, window_w, window_h);
             auto canvas = canvas_from_ximage(backbuffer);
@@ -322,11 +563,14 @@ void main(){
             canvas.pixels[] = 0xff0066ff;
             draw_rect_outline(close_bounds, font_color, 1, canvas);
 
-            flip_backbuffer(display, overlay_window, gc);
+            draw_text(Vec2(200, 200), 0xffffffff, font_big, "Work Time", canvas);
 
-            if(running)
-                sleep_ns(cast(ulong)(0.25f*1000000000.0f));
+            flip_backbuffer(display, overlay_window, gc);
         }
+
+        if(running)
+            sleep_ns(cast(ulong)(0.25f*1000000000.0f));
+
         XFlush(display);
     }
 }
