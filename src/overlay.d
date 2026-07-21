@@ -24,7 +24,7 @@ import X11.Xutil;
 
 import core.stdc.stdlib : malloc;
 import core.stdc.string : memcpy, memset, strlen;
-import core.stdc.math : fmodf, floorf;
+import core.stdc.math : fmodf, floorf, ceilf;
 import std.stdio;
 
 enum Atom XA_CARDINAL = 6; // NOTE: dmd can't seem to get this type when you import X11.Xatom.
@@ -424,6 +424,13 @@ void draw_glyph(Vec2 baseline, uint color, Font_Glyph *glyph, Canvas font_bitmap
     }
 }
 
+Canvas get_font_bitmap(Font *font){
+    ubyte *font_base = cast(ubyte*)font;
+    uint *pixels_raw = cast(uint*)&font_base[font.img_pixels_offset];
+    auto result = Canvas(pixels_raw[0 .. font.img_width*font.img_height], font.img_width, font.img_height);
+    return result;
+}
+
 void draw_text(Vec2 baseline, uint color, Font *font, String text, Canvas dest){
     if(font.glyphs_count == 0) return;
 
@@ -438,10 +445,7 @@ void draw_text(Vec2 baseline, uint color, Font *font, String text, Canvas dest){
         float kerning = font_get_kerning_advance(font, prev_codepoint, c);
         pen.x += kerning;
 
-        ubyte *font_base = cast(ubyte*)font;
-        uint *pixels_raw = cast(uint*)&font_base[font.img_pixels_offset];
-        auto font_bitmap = Canvas(pixels_raw[0 .. font.img_width*font.img_height], font.img_width, font.img_height);
-        draw_glyph(pen, color, glyph, font_bitmap, dest);
+        draw_glyph(pen, color, glyph, get_font_bitmap(font), dest);
 
         pen.x += cast(float)glyph.advance;
         prev_codepoint = c;
@@ -602,14 +606,17 @@ void main(){
             canvas.pixels[] = 0xff0066ff;
             draw_rect_outline(close_bounds, font_color, 1, canvas);
 
-            //auto x_glyph = font_get_glyph(font_big, "x");
-            //draw_glyph();
+            Vec2 close_center = Vec2(close_bounds.x, close_bounds.y) + Vec2(close_bounds.w, close_bounds.h)*0.5f;
+            auto x_glyph = font_get_glyph(font_big, 'x');
+            draw_glyph(
+                close_center + Vec2(-(x_glyph.width * 0.5f) + 1.0f, x_glyph.height*0.5f),
+                0xffffffff, x_glyph, get_font_bitmap(font_big), canvas
+            );
 
             auto heading_text = "Time to take a break.";
             auto tw = font_get_text_width(font_big, heading_text.ptr, heading_text.length);
             auto tp = window_center + Vec2(-tw*0.5f, 0);
 
-            //auto tp = window_center;
             draw_text(tp, 0xffffffff, font_big, heading_text, canvas);
 
             assert(t >= work_time_sec);
