@@ -46,6 +46,24 @@ struct Canvas{
 
 struct Vec2{
     float x, y;
+
+    Vec2 opBinary(string op)(Vec2 rhs)
+    if(op == "+" || op == "-" || op == "*"){
+        Vec2 result = void;
+        foreach(i, ref c; result.tupleof){
+            result.tupleof[i] = mixin("this.tupleof[i] " ~ op ~ " rhs.tupleof[i]");
+        }
+        return result;
+    }
+
+    Vec2 opBinary(string op)(float rhs)
+    if(op == "*"){
+        Vec2 result = void;
+        foreach(i, ref c; result.tupleof){
+            result.tupleof[i] = mixin("this.tupleof[i] " ~ op ~ " rhs");
+        }
+        return result;
+    }
 }
 
 struct Vec4{
@@ -443,6 +461,22 @@ bool is_point_inside_bounds(Bounds bounds, int x, int y){
     return result;
 }
 
+String gen_time_text(float t, float target_t, char[] buffer){
+    import core.stdc.stdio;
+
+    String result = "00:00:00";
+    if(t > 0.0001f){
+        auto t0 = target_t - t;
+        uint hours   = cast(uint)(t0 / (60.0f * 60.0f));
+        uint minutes = cast(uint)(fmodf(t0 / 60.0f, 60.0f));
+        uint seconds = cast(uint)(fmodf(t0, 60.0f));
+
+        snprintf(buffer.ptr, buffer.length, "%02d:%02d:%02d", hours, minutes, seconds);
+        result = buffer[0 .. strlen(buffer.ptr)];
+    }
+    return result;
+}
+
 void main(){
     auto display = XOpenDisplay(null);
     if(!display){
@@ -489,20 +523,12 @@ void main(){
     int cursor_x = 0;
     int cursor_y = 0;
 
-    int button_margins = 8;
-    auto close_bounds = Bounds(
-        window_w - button_margins - 32,
-        button_margins,
-        32,
-        32
-    );
-
     bool config_mode = false;
     float time_sec = 0;
     //float work_time_sec  = 3.0f * 60.0f;
     //float break_time_sec =  5.0f * 60.0f;
     float work_time_sec  = 3.0f;
-    float break_time_sec =  2.0f;
+    float break_time_sec =  60*60.0f + 32.0f;
 
     auto timestamp_ns = get_timestamp_ns();
     auto prev_timestamp_ns = timestamp_ns;
@@ -511,6 +537,7 @@ void main(){
     Font* font_big = cast(Font*)font_big_memory;
     print_font_info(font_big);
 
+    bool mouse_left_clicked = false;
     bool running = true;
     while(running){
         XEvent evt = void;
@@ -521,9 +548,7 @@ void main(){
                 default: break;
 
                 case ButtonPress:{
-                    if(is_point_inside_bounds(close_bounds, cursor_x, cursor_y)){
-                        running = false;
-                    }
+                    mouse_left_clicked = true;
                 } break;
 
                 case MotionNotify:{
@@ -555,6 +580,20 @@ void main(){
 
         // TODO: Only redraw when the text changes.
         if(overlay_visible){
+            int button_margins = 8;
+            auto close_bounds = Bounds(
+                window_w - button_margins - 32,
+                button_margins,
+                32,
+                32
+            );
+
+            Vec2 window_center = Vec2(window_w, window_h)*0.5f;
+
+            if(mouse_left_clicked && is_point_inside_bounds(close_bounds, cursor_x, cursor_y)){
+                running = false;
+            }
+
             auto backbuffer = get_backbuffer(display, overlay_window, window_w, window_h);
             auto canvas = canvas_from_ximage(backbuffer);
 
@@ -563,7 +602,22 @@ void main(){
             canvas.pixels[] = 0xff0066ff;
             draw_rect_outline(close_bounds, font_color, 1, canvas);
 
-            draw_text(Vec2(200, 200), 0xffffffff, font_big, "Work Time", canvas);
+            //auto x_glyph = font_get_glyph(font_big, "x");
+            //draw_glyph();
+
+            auto heading_text = "Time to take a break.";
+            auto tw = font_get_text_width(font_big, heading_text.ptr, heading_text.length);
+            auto tp = window_center + Vec2(-tw*0.5f, 0);
+
+            //auto tp = window_center;
+            draw_text(tp, 0xffffffff, font_big, heading_text, canvas);
+
+            assert(t >= work_time_sec);
+            char[16] text_buffer;
+            auto time_text = gen_time_text(t - work_time_sec, break_time_sec, text_buffer);
+            tw = font_get_text_width(font_big, time_text.ptr, time_text.length);
+            tp = window_center + Vec2(-tw*0.5f, font_big.line_gap);
+            draw_text(tp, 0xffffffff, font_big, time_text, canvas);
 
             flip_backbuffer(display, overlay_window, gc);
         }
