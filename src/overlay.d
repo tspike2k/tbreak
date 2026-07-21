@@ -7,16 +7,6 @@ License:   Boost Software License 1.0 (https://www.boost.org/LICENSE_1_0.txt)
 // To compile:
 // dmd -g -i -Isrc -I/usr/include/ src/overlay.d
 
-/+
-TODO:
-- Rendering text
-- Text input fields
-- System tray icon for opening configuration window. This window will let you configure the
-  frequency and length of the break time.
-- Countdown timer during breaks
-- Simplify backbuffer blitting.
-+/
-
 pragma(lib, "X11");
 
 import X11.Xlib;
@@ -406,6 +396,8 @@ void draw_glyph(Vec2 baseline, uint color, Font_Glyph *glyph, Canvas font_bitmap
     int min_y = cast(int)(baseline.y - glyph.height - glyph.offset.y);
     int max_y = cast(int)(baseline.y - glyph.offset.y);
 
+    // TODO: Clipping the rects causes incorrect UVs, making text look halfhazardly placed.
+    // Figure out how to fix this.
     clamp(&min_x, 0, cast(int)dest.width);
     clamp(&max_x, 0, cast(int)dest.width);
     clamp(&min_y, 0, cast(int)dest.height);
@@ -465,19 +457,27 @@ bool is_point_inside_bounds(Bounds bounds, int x, int y){
     return result;
 }
 
-String gen_time_text(float t, float target_t, char[] buffer){
+String gen_time_text(Timer_Val tv, char[] buffer){
     import core.stdc.stdio;
+    snprintf(buffer.ptr, buffer.length, "%02d:%02d:%02d", tv.hours, tv.minutes, tv.seconds);
+    String result = buffer[0 .. strlen(buffer.ptr)];
+    return result;
+}
 
-    String result = "00:00:00";
+struct Timer_Val{
+    uint hours, minutes, seconds;
+}
+
+Timer_Val to_timer_val(float t, float target_t){
+    Timer_Val result;
+
     if(t > 0.0001f){
         auto t0 = target_t - t;
-        uint hours   = cast(uint)(t0 / (60.0f * 60.0f));
-        uint minutes = cast(uint)(fmodf(t0 / 60.0f, 60.0f));
-        uint seconds = cast(uint)(fmodf(t0, 60.0f));
-
-        snprintf(buffer.ptr, buffer.length, "%02d:%02d:%02d", hours, minutes, seconds);
-        result = buffer[0 .. strlen(buffer.ptr)];
+        result.hours   = cast(uint)(t0 / (60.0f * 60.0f));
+        result.minutes = cast(uint)(fmodf(t0 / 60.0f, 60.0f));
+        result.seconds = cast(uint)(fmodf(t0, 60.0f));
     }
+
     return result;
 }
 
@@ -541,6 +541,8 @@ void main(){
     Font* font_big = cast(Font*)font_big_memory;
     print_font_info(font_big);
 
+    Timer_Val prev_timer_val;
+
     bool mouse_left_clicked = false;
     bool running = true;
     while(running){
@@ -582,7 +584,6 @@ void main(){
             }
         }
 
-        // TODO: Only redraw when the text changes.
         if(overlay_visible){
             int button_margins = 8;
             auto close_bounds = Bounds(
@@ -592,41 +593,47 @@ void main(){
                 32
             );
 
-            Vec2 window_center = Vec2(window_w, window_h)*0.5f;
-
             if(mouse_left_clicked && is_point_inside_bounds(close_bounds, cursor_x, cursor_y)){
                 running = false;
             }
 
-            auto backbuffer = get_backbuffer(display, overlay_window, window_w, window_h);
-            auto canvas = canvas_from_ximage(backbuffer);
-
-            uint font_color = 0xffffffff;
-
-            canvas.pixels[] = 0xff0066ff;
-            draw_rect_outline(close_bounds, font_color, 1, canvas);
-
-            Vec2 close_center = Vec2(close_bounds.x, close_bounds.y) + Vec2(close_bounds.w, close_bounds.h)*0.5f;
-            auto x_glyph = font_get_glyph(font_big, 'x');
-            draw_glyph(
-                close_center + Vec2(-(x_glyph.width * 0.5f) + 1.0f, x_glyph.height*0.5f),
-                0xffffffff, x_glyph, get_font_bitmap(font_big), canvas
-            );
-
-            auto heading_text = "Time to take a break.";
-            auto tw = font_get_text_width(font_big, heading_text.ptr, heading_text.length);
-            auto tp = window_center + Vec2(-tw*0.5f, 0);
-
-            draw_text(tp, 0xffffffff, font_big, heading_text, canvas);
-
             assert(t >= work_time_sec);
-            char[16] text_buffer;
-            auto time_text = gen_time_text(t - work_time_sec, break_time_sec, text_buffer);
-            tw = font_get_text_width(font_big, time_text.ptr, time_text.length);
-            tp = window_center + Vec2(-tw*0.5f, font_big.line_gap);
-            draw_text(tp, 0xffffffff, font_big, time_text, canvas);
+            auto timer_val = to_timer_val(t - work_time_sec, break_time_sec);
+            // NOTE: Only redraw when the text changes.
+            if(timer_val != prev_timer_val){
+                prev_timer_val = timer_val;
 
-            flip_backbuffer(display, overlay_window, gc);
+                Vec2 window_center = Vec2(window_w, window_h)*0.5f;
+
+                auto backbuffer = get_backbuffer(display, overlay_window, window_w, window_h);
+                auto canvas = canvas_from_ximage(backbuffer);
+
+                uint font_color = 0xffffffff;
+
+                canvas.pixels[] = 0xff0066ff;
+                draw_rect_outline(close_bounds, font_color, 1, canvas);
+
+                Vec2 close_center = Vec2(close_bounds.x, close_bounds.y) + Vec2(close_bounds.w, close_bounds.h)*0.5f;
+                auto x_glyph = font_get_glyph(font_big, 'x');
+                draw_glyph(
+                    close_center + Vec2(-(x_glyph.width * 0.5f) + 1.0f, x_glyph.height*0.5f),
+                    0xffffffff, x_glyph, get_font_bitmap(font_big), canvas
+                );
+
+                auto heading_text = "Time to take a break.";
+                auto tw = font_get_text_width(font_big, heading_text.ptr, heading_text.length);
+                auto tp = window_center + Vec2(-tw*0.5f, 0);
+
+                draw_text(tp, 0xffffffff, font_big, heading_text, canvas);
+
+                char[16] text_buffer;
+                auto time_text = gen_time_text(timer_val, text_buffer);
+                tw = font_get_text_width(font_big, time_text.ptr, time_text.length);
+                tp = window_center + Vec2(-tw*0.5f, font_big.line_gap);
+                draw_text(tp, 0xffffffff, font_big, time_text, canvas);
+
+                flip_backbuffer(display, overlay_window, gc);
+            }
         }
 
         if(running)
