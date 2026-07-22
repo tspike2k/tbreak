@@ -7,6 +7,13 @@ License:   Boost Software License 1.0 (https://www.boost.org/LICENSE_1_0.txt)
 // To compile:
 // dmd -g -i -Isrc -I/usr/include/ src/overlay.d
 
+/+
+TODO:
+    - Allow text (or command-line?) configuration of timer settings.
+    - Show a startup screen so the user knows it's actually running.
+    - Configuration window that is opened with a panel icon? Seems a bit hardcore.
++/
+
 pragma(lib, "X11");
 
 import X11.Xlib;
@@ -529,10 +536,8 @@ void main(){
 
     bool config_mode = false;
     float time_sec = 0;
-    //float work_time_sec  = 3.0f * 60.0f;
-    //float break_time_sec =  5.0f * 60.0f;
-    float work_time_sec  = 3.0f;
-    float break_time_sec =  60*60.0f + 32.0f;
+    float work_time_sec  = 30.0f*60.0f;
+    float break_time_sec =  5.0f*60.0f;
 
     auto timestamp_ns = get_timestamp_ns();
     auto prev_timestamp_ns = timestamp_ns;
@@ -636,6 +641,7 @@ void main(){
             }
         }
 
+        // TODO: If the overlay isn't visible, we can wait for much longer. Closer to the break timer.
         if(running)
             sleep_ns(cast(ulong)(0.25f*1000000000.0f));
 

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Encoding=UTF-8
+Exec=~/.local/bin/tbreak
+Path=~/.local/bin/
+Icon=~/.local/share/icons/hicolor/256x256/apps/tbreak.png
+Type=Application
+Terminal=false
+Comment=Break timer application
+Name=tbreak
+GenericName=tbreak1.0
+StartupNotify=false
+Categories=Accessories;
